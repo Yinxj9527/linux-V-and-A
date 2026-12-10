@@ -1,0 +1,22 @@
+# 构建产物
+build/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+*.o
+*.a
+*.so
+a.out
+
+# 编辑器与系统
+.vscode/
+.idea/
+.DS_Store
+
+# 测试素材（不要提交进仓库）
+*.mp4
+*.ts
+*.h264
+*.yuv
+*.mkv
