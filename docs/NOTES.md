@@ -42,14 +42,33 @@
          3）裸流通常难直接播放，容器文件通常可以直接播放
          4）码流决定画质、码率、压缩效率，容器决定兼容性、传输方式、同步和索引
 
+结论参考：
+1. FFmpeg封装格式处理》— 叶余（腾讯云开发者社区）https://cloud.tencent.com/developer/article/1409499
+  这篇是理解“容器 vs 码流”最直接的中文材料之一。它把封装格式定义为“编码流数据的一层外壳”，并用饮料和瓶子的比喻来解释容器。文中的 ffmpeg -formats 输出可以直接看到 h264 被标记为 raw H.264 video，而 mp4、mpegts 是封装格式。文中明确写道：“h264本来是编码格式，当作封装格式时表示的是H.264裸流格式，所谓裸流就是不含封装信息也流，也就是没穿衣服的流。”
+
+2. 《视频格式、视频编码、视频转码等基本概念》 https://help.aliyun.com/
+  把封装格式定义为“将已编码压缩好的视频轨道、音频轨道和元数据按照一定格式规范，打包放到一个文件中”，从文件组织的角度补充了容器的职责
+
 ### 概念：packet（包）和 frame（帧）是什么关系
   packet 是“压缩状态”的数据包用于传输，frame 是“解码后”的完整画面，用于显示。一个视频 packet 通常对应一帧的压缩数据，但不绝对；音频 packet 里可能装好几小段声音。
+
+结论参考：
+1. ffmpeg packet和frame区别与联系（AVPacket、AVFrame）》— Dontla（CSDN） https://dontla.blog.csdn.net/article/details/127876180
+  针对packet 和 frame 关系，进行总结：“一般情况下，frame 对应压缩前的数据、packet 对应压缩后的数据。” 同时结合 FFmpeg 的 av_read_frame（读 packet）和 avcodec_send_packet / avcodec_receive_frame（解码出 frame）来说明二者的转换关系
+2. Difference between Frames and Packets in FFmpeg // https://stackoverflow.com/questions/53283256/difference-between-frames-and-packets-in-ffmpeg
+  一个 packet 不一定严格对应一个 frame，packet 可能包含多个编码帧、一个编码帧的一部分，或者一个完整的编码帧。
 
 ### 概念：I / P / B 帧分别是什么，关键帧为什么重要
 1. I 帧为一个完整帧，不依帧内编码，只利用当前帧自身的空间信息，不参考其他帧。它是一帧“完整”的压缩图像，可以独立解码。I 帧就是通常说的关键帧
 2. P 帧为前向预测，参考之前已经解码的 I 或 P 帧，只编码“差异”。P 帧不能独立解码，必须等它参考的帧就绪
 3. B 帧为双向预测，同时参考前面和后面的 I/P 帧。因为它可以利用“未来”的信息，压缩效率通常最高，B 帧的数据量往往小于 I 和 P。
 关键帧重要原因：因为关键帧是解码的“锚点” 。没有 I 帧，后续的 P/B 帧都无法解码；随机拖进度条、频道切换、错误恢复，都必须从一个 I 帧开始。I 帧的间隔（GOP 长度）直接决定了“最多需要等多久才能出现一个可以独立解码的画面”。代价是 I 帧体积远大于 P/B 帧，I 帧过多会显著拉高码率。
+
+结论参考：
+1. 《音视频基础：I帧 P帧 B帧 GOP DIR PTS DTS 帧率 码率的介绍》— 阿里云开发者社区 https://developer.aliyun.com/article/1481657
+  I 帧是帧内编码帧，P 帧记录与之前帧的差别，B 帧是双向差别帧，需要同时参考前后帧才能解码
+2. 《视频压缩编码 gop（Group of Pictures）的概念、IDR、I帧、P帧、B帧》— CSDN https://blog.csdn.net/
+  I 帧是关键帧，可以独立解码；P 帧和 B 帧都依赖其他帧，因此拖进度条、切台、错误恢复都必须从关键帧开始。指出 P 帧依赖的是前面的非 B 帧（I 或 P）
 
 ### 概念：PTS、DTS、time_base，以及时间戳为什么会乱序
 1. PTS（Presentation Time Stamp） ：这一帧应该被显示的时间。
@@ -58,6 +77,14 @@
 
 时间戳为什么会乱序：我认为是解码和显示的原因，解码的话，如果编码时帧顺序为 I1，B1，B2，P1，那因为B帧解码需要前后帧，所以需要先解码P帧，即变成了I1，P1，B1，B2，但是显示还是I1，B1，B2，P1，所以DTS与PTS时间戳会出现不一样，发生乱序。
 
+结论参考
+1. 《时间戳体系：AVRational 和时间基准》 https://cloud.tencent.com/developer/article/2805922
+  把 time_base 解释为“时间的单位”，强调 pts 和 dts 都是整数，必须乘以 time_base 才有秒数的意义。对乱序的根因也讲得很直接：一旦有 B 帧，解码顺序和显示顺序就不同；dts 按解码顺序排，pts 按显示顺序排。文中还提到一个实用点：不同流的 time_base 可能不同，拿到裸的 pts 必须同时知道它属于哪个 time_base
+2. 《ffplay源码分析4-音视频同步》— 叶余 https://cloud.tencent.com/developer/article/1409500
+  从播放器源码角度讲 time_base 和 PTS/DTS 的协作。它指出 packet 的 time_base 常常是 AVRational{1,90000}（容器层），而解码过程中不同阶段的 time_base 可能变化
+3. 《深入理解音视频pts，dts，time_base以及时间数学公式》— CSDN https://blog.csdn.net/
+  补充了 PTS 的“显示时间戳”和 DTS 的“解码时间戳”的明确分工，以及在没有 B 帧时两者顺序一致、有 B 帧时出现错位的场景
+
 ### 概念：码率、GOP、CRF、preset 分别控制什么
 码率管大小，GOP 管关键帧节奏，CRF 管画质目标，preset 管编码器花多少时间。
 1. 码率（bitrate） 控制单位时间内编码输出的数据量。码率越高，通常画质越好、文件越大；码率越低，文件小但容易糊。
@@ -65,13 +92,31 @@
 3. CRF（Constant Rate Factor） 是 x264/x265 的恒定质量模式。它不直接指定码率，而是指定一个“质量因子”：数值越低，画质越好、文件越大；数值越高，画质越差、文件越小。CRF 让编码器根据画面复杂度自动分配码率，在质量优先的场景下通常比固定码率更高效。常见范围大约 18–28，18 接近视觉无损，23 左右是常用平衡点。
 4. preset 控制编码速度与压缩效率的权衡。ultrafast 编得快但压缩差；veryslow 编得慢但同画质下文件更小。它控制的是速度与压缩效率的平衡。
 
+结论参考
+1. 《H.264 Video Encoding Guide》— FFmpeg 官方 Wiki https://trac.ffmpeg.org/wiki/Encode/H.264
+  CRF：范围 0–51，23 是默认值，0 是无损，51 是最差。17 或 18 视觉上接近无损。CRF 值增加 6，码率大约减半；减少 6，码率大约翻倍
+  preset：是一组选项的集合，在编码速度和压缩比之间做权衡。越慢的 preset，压缩效率越高（同等画质下文件更小，或同等码率下画质更好）
+
 ### 概念：像素格式：YUV420P 和 NV12 的布局差别
 1. Y：亮度, U、V：颜色信息。
 2. YUV420P  Y，再放一整块 U，再放一整块 V。NV12中Y 单独一块，颜色 U 和 V 肩并肩交错放。
 
+结论参考
+1. 《音视频原理图像相关概念》 https://cloud.tencent.com/developer/article/2381620
+  YUV420P 是 planar：Y、U、V 三个独立数组分开存放
+  NV12 是 YUV420SP：两个平面，Y 一个平面，UV 交错在一个平面里，顺序是 UVUVUV...
+
+
 ### 概念："编码"和"封装"
 1. 编码（Encoding） 做的是压缩。原始视频数据（比如 YUV 或 RGB 像素）体积极大，编码器（H.264、H.265 等）利用帧内空间冗余和帧间时间冗余，把它压缩成体积小得多的码流（bitstream / elementary stream） 。编码改变的是“内容本身如何表示”
 2. 封装（Muxing / Containerization） 做的是打包。它把已经压缩好的视频码流、音频码流、字幕、时间戳、元数据（分辨率、帧率、色彩空间等）按照某种规范组织到一个文件里，形成一个 .mp4、.ts 或 .mkv 文件。封装不改变码流的内容，只是给码流加上“外壳”和“索引”
+
+结论参考
+1. 《视频处理的“灵魂改造”与“瞬间换装”：别再混淆转码和封装》 https://www.ctyun.cn/developer/article/719922298822725
+  把转码定义为“内容的再编码”，封装定义为“数据的打包”，并明确了两者的操作对象、目标和计算代价
+2. 《视频格式、视频编码、视频转码等基本概念》 https://partners-intl.aliyun.com/help/zh/vod/product-overview/terms-1
+  封装格式、编码方式、转封装的定义进行介绍
+
 ### 概念热身 + probe
 
 **做了什么**
